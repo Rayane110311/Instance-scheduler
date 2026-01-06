@@ -1,0 +1,100 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Deploy Lambda function to start and stop EC2 instances and trigger it every N minutes on specified days
+Parameters:
+  TriggerFrequency:
+    Type: String
+    Default: '5'
+    Description: The frequency in minutes for triggering the Lambda function
+    AllowedValues:
+      - '1'
+      - '2'
+      - '5'
+      - '10'
+      - '15'
+      - '30'
+      - '60'
+  Region:
+    Type: String
+    Default: us-east-1
+    Description: The AWS region where the resources will be deployed
+    AllowedValues:
+      - us-east-1
+      - us-gov-west-1
+
+Mappings:
+  RegionMap:
+    us-east-1:
+      ScheduleCodeBucket: leidosinstancescheduler
+      ScheduleCodeKey: leidos-instance-scheduler-LambdaFunction.zip
+    us-gov-west-1:
+      ScheduleCodeBucket: leidos-s3-instance-scheduler
+      ScheduleCodeKey: leidos-instance-scheduler-s3-bucket .zip
+      
+  Timeouts:
+    '1': 
+      cron: cron(0/1 * * * ? *)
+    '2': 
+      cron: cron(0/2 * * * ? *)
+    '5': 
+      cron: cron(0/5 * * * ? *)
+    '10': 
+      cron: cron(0/10 * * * ? *)
+    '15': 
+      cron: cron(0/15 * * * ? *)
+    '30': 
+      cron: cron(0/30 * * * ? *)
+    '60': 
+      cron: cron(0 0/1 * * ? *)
+
+Resources:
+  LambdaExecutionRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: LambdaEC2RDSFullAccessPolicy
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action:
+                  - ec2:StartInstances
+                  - ec2:StopInstances
+                  - ec2:DescribeInstances
+                  - rds:*
+                Resource: '*'
+
+  LambdaFunction:
+    Type: AWS::Lambda::Function
+    Properties:
+      Handler: lambda_function.lambda_handler
+      Role: !GetAtt LambdaExecutionRole.Arn
+      Runtime: python3.12
+      Code:
+        S3Bucket: !FindInMap [RegionMap, !Ref "Region", ScheduleCodeBucket]
+        S3Key: !FindInMap [RegionMap, !Ref "Region", ScheduleCodeKey]
+      Timeout: 300
+
+  CloudWatchEventRule:
+    Type: AWS::Events::Rule
+    Properties:
+      Description: Instance Scheduler - Rule to trigger instance for scheduler function version v1.4.2
+      ScheduleExpression: !FindInMap [Timeouts, !Ref TriggerFrequency, cron]
+      State: ENABLED
+      Targets:
+        - Arn: !GetAtt LambdaFunction.Arn
+          Id: StartStopEC2Instances
+
+  PermissionForEventsToInvokeLambda:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref LambdaFunction
+      Action: lambda:InvokeFunction
+      Principal: events.amazonaws.com
+      SourceArn: !GetAtt CloudWatchEventRule.Arn
